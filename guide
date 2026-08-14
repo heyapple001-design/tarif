@@ -1,0 +1,335 @@
+Инструкция по формированию разовой выборки по ТП ШПД B2B, в т.ч.  с учетом пакетов с индексацией тарифов.
+14.05.2026
+
+https://ihelp.rt.ru/browse/DMT-31946
+Прислали запрос в файле «Тарифы с пакетами отката ..», где данные предварительно загружены по неизвестному алгоритму в таблицу БД gd_naumov_aa.tp_b2b. Позже алгоритм прислали, из него взяла выбор ТП ШПД для юр. лиц.
+
+
+Шаблон отчета от заказчика:
+
+Наименование ТП	Дата начата действия ТП	Дата окончания действия ТП	Тип ТП	Филиал	Стоимость	Пакеты	Дата ввода пакета Стоимость до индексации	Стоимость до индексации
+Наименование тарифного плана	Дата ввода ТП	Дата, кого ТП переведен в архив/закрыт для подключения	Кредитный/Предоплатный	Наименование филиала, в котором применим указанный ТП	Базовая стоимость тарифного плана по прескуранту без учета скидок и надбавок	Перечень пакетов, которые заведены на тарифный план. Перечесление списком.	Месяц, в который вводился на тарифе пакет Стоимомть до индексации	«Стоимость, которая фиксировалась пакетом Стоимость до индексации»
+							повторяется столько раз, сколько пакетов на ТП (на 21.04.2026 ,было 12 пакетов с индексацией)
+
+Надо догадаться, где в шаблоне отчета идет речь о пакетах отката, а где о пакетах-тарифных опциях, т.к. нет конкретизации в терминах.
+Не корректно отображен в шапке отчета столбец «Стоимость до индексации». На самом деле — это показатель, также, как и маркер наличия индексации в определенную дату. В заголовке на два столбца д.б. общее наименование «Дата ввода пакета Стоимость до индексации».
+Вместо комментария «Месяц, в который вводился на тарифе пакет Стоимость до индексации» должен быть текст: «Проставить маркер «Y» в месяце ввода «пакета с индексацией тарифа» для Тарифного плана». Уточненный шаблон в конце документа.
+
+
+Описание бизнес-процесса ведения тарифов:
+С учетом пакетов типа "Стоимость до индексации 12.2024" у абонентов на действующем ТП остается прежний тариф после проведения индексации. Эти пакеты позволяют не изменять ТП у абонента.
+Новым абонентам по старым тар. планам будет применяться новая стоимость, т.к. у них не будет подключен пакет типа "Стоимость до индексации 12.2024".
+--Pack_id=68517 - Стоимость до индексации 03.2025
+--Pack_id=68957 - Стоимость до индексации 03.2026
+Пакеты  с наименованием типа "Стоимость до индексации 12.2024" называют пакетами отката.
+Тарифные опции ШПД связаны с SRLS_ID=100001 и 170001 (Кабinet).
+Требуется динамическое изменение количества столбцов отчета в соответствии с пакетами отката. Дата последней индексации 032026, pack_id=68957 (Стоимость до индексации 03.2026).
+Итоговый вариант запросов для формирования отчета  28.04.2026:
+
+
+Запрос из биллинга, схема BIS
+Шаг 1. Формирование списка тарифных планов ШПД для Юр. Лиц, выбор по контексту (как у Наумова А.).
+Формирование списка пакетов-отката, у которых наименование содержит 'стоимость до индексации%'
+Формирование даты последнего изменения базового тарифа (с pack_id=0) по списку ТП ШПД.
+Базовый тариф- это в чистом виде тариф по тар. плану(ТП) без надбавок и индексации.
+
+--DROP TABLE dna_indexing_tp_all;
+CREATE TABLE dna_indexing_tp_all as
+SELECT DISTINCT aa.rtpl_id, aa.rtpl_name, start_dt_rtpl, end_dt_active_rtpl, Type_tp, Filial--,  max(thh.START_DATE) strt_dt_max
+,strt_dt_max
+FROM (
+with Rtpl_attr as
+(SELECT rp.rtpl_id, rp.NAME_R ,
+        rp.active_start, rp.active_end, rp.brnc_brnc_id, br.name as Filial, rp.END_DATE,
+rp.ccat_ccat_id  --1 -Предоплатный, 2 - Кредитный
+FROM bis.rate_plans RP
+join bis.branches br on br.brnc_id=rp.brnc_brnc_id
+WHERE STND_STND_ID =150
+AND rp.ctyp_ctyp_id IN (201,202,203) --ШПД
+AND (rp.name_r LIKE '%ЮЛ%'  OR lower(rp.name_2) LIKE '%bus%' or (lower(rp.name_r) like '%спец%' AND  lower(rp.name_2) LIKE '%bus%') or lower(rp.name_e) like '%sd%')
+and sysdate BETWEEN rp.start_date AND rp.end_date --если было изменение наименования ТП для RTPL_ID
+AND  rp.name_r NOT LIKE 'УД%'--исключаю удержание ФЛ, тоже есть слово спец в названии
+AND rp.name_r NOT LIKE 'Предактивированный ЮЛ%'
+AND lower(rp.name_r) NOT LIKE '%служеб%'
+--AND rp.name_2 NOT LIKE 'Кабinet%'
+AND lower(rp.name_r) NOT LIKE '%телематика%'
+AND lower(rp.name_r) NOT LIKE '%т/матика и хост%'
+--AND rp.rtpl_id in (96636, 56092) --end_date='2026-03-01 00:00:00'
+),
+Pack_ind as (select Pack_id,
+ pp.name_r,regexp_substr(pp.name_r,'[0-9.]+') dt_ind
+FROM bis.packs pp
+where lower(pp.name_r) like 'стоимость до индексации%' AND lower(pp.name_r) NOT like 'стоимость до индексации%аренда%')
+select DISTINCT ra.rtpl_id, ra.NAME_R AS Rtpl_name , ra.ACTIVE_START as Start_dt_rtpl, ra.active_end as End_dt_active_rtpl,--dtp.end_date as End_dt_rtpl,
+        case when ra.ccat_ccat_id=1 then 'Предоплатный'
+        else 'Кредитный' end as Type_TP, --тип ТП
+        ra.filial
+        FROM bis.TARIF_HISTORIES th
+            join bis.rate_plans  rp on th.rtpl_rtpl_id=rp.rtpl_id AND rp.END_DATE >sysdate
+            --Связь по пакету-отката
+           join Rtpl_attr ra on ra.rtpl_id=th.RTPL_RTPL_ID
+           LEFT join Pack_ind pii on pii.pack_id=th.pack_pack_id--Выбираю ТП, связанные с пакетами-отката из Pack_ind +Базовый тариф с pack_id =0     ---======                    
+            where 1=1
+           --  and th.start_date < to_date ('20260501', 'yyyymmdd') and th.end_date >= to_date ('20201001', 'yyyymmdd')
+            AND sysdate BETWEEN th.start_date AND th.end_date
+           --  and th.month_rate>0
+            and th.srls_srls_id in ('100001', '170001', '68252', '67212')
+            group by ra.rtpl_id, ra.NAME_R , ra.ACTIVE_START , ra.active_end ,
+        case when ra.ccat_ccat_id=1 then 'Предоплатный'
+        else 'Кредитный' end , --тип ТП
+        ra.filial
+      --  where th.rtpl_rtpl_id=50509
+        ) aa  
+       left JOIN
+       (SELECT DISTINCT thh.RTPL_RTPL_ID rtpl_id,  max(thh.START_DATE) strt_dt_max--, thh.MONTH_RATE
+       FROM bis.tarif_histories thh
+       where thh.PACK_PACK_ID =0 AND thh.SRLS_SRLS_ID IN (100001, 170001, 67212, 68252)
+     -- and thh.rtpl_rtpl_id in ('96636', '56092')
+       GROUP BY thh.RTPL_RTPL_ID) bb ON bb.rtpl_id=aa.rtpl_id
+            order by  aa.Rtpl_id
+ Шаг 2.  Выбор пакетов-тарифных опций по ТП ШПД в виде списка через запятую, с помощью listagg. Ограничений по датам при выборе пакетов на ТП от заказчика в требованиях не было, поэтому ограничила по своему.
+      
+    DROP TABLE dna_indexing_options;
+         CREATE TABLE dna_indexing_options as
+  --Выбор пакетов-тарифных опций по ТП ШПД списком через запятую
+with
+Pack_option AS (
+select * from (
+select
+a.*,
+LENGTH(a.name_r)+1 len,
+sum(LENGTH(a.name_r)+1) OVER (PARTITION BY a.RTPL_RTPL_ID order by a.PACK_PACK_ID rows unbounded preceding) len_all
+from (
+SELECT DISTINCT th.PACK_PACK_ID,
+--CASE WHEN pp.name_r LIKE '%в пользование полосы пропускания%' THEN substr(pp.NAME_R,20,40) ELSE pp.name_r END AS name_r ,
+pp.name_r, -- название пакета
+th.RTPL_RTPL_ID
+--count(DISTINCT(th.PACK_PACK_ID)) OVER (PARTITION BY th.rtpl_rtpl_id) cnt_pack
+FROM bis.TARIF_HISTORIES th
+JOIN bis.packs pp ON pp.PACK_ID =th.PACK_PACK_ID
+JOIN dna_indexing_tp_all tp ON tp.RTPL_ID =th.RTPL_RTPL_ID --список ТП ШПД
+WHERE 1=1 --AND th.RTPL_RTPL_ID IN (49229, 54302, 54219)
+--54302
+AND th.srls_srls_id IN (100001, 170001, 67212, 68252) AND th.MONTH_RATE >0
+) a
+) b
+where b.len_all<4000
+)
+SELECT po.rtpl_rtpl_id, listagg(po.name_r,';') WITHIN GROUP (ORDER BY po.name_r) Packs
+from Pack_option po
+GROUP BY po.rtpl_rtpl_id
+
+SELECT * FROM dna_indexing_options;
+
+
+Шаг 3. Формирование отчета по шаблону (см. обновленный шаблон в конце документа).
+Выполнить запрос из данного пункта, выгрузить результат в Excel.
+В Excel значения [NULL] заменить на пусто через Ctrl+H (Найти и заменить).
+
+При добавлении нового пакета с индексацией в НСИ АСР (например, пакет 68957 с датой 03_2026)возникнет необходимость добавить новый столбец с новой датой индексации в отчет. Нужно добавить в запрос left join..., аналогично тексту, выделенному зеленым цветом в запросе:
+left join tarif_histories th13
+    on th13.rtpl_rtpl_id=t.RTPL_ID and th13.srls_srls_id = 100001 and th13.pack_pack_id = 68957
+        and sysdate between th13.start_date and th13.end_date --Стоимость до индексации 03.2026
+
+
+select DISTINCT t.RTPL_ID, t.rtpl_NAME, t.START_dt_rtpl, t.END_DT_ACTIVE_RTPL,
+    t.FILIAL, t.TYPE_TP,--t.month_rate,
+    --t.STRT_DT_TARIF,
+    th0.month_rate "COST" , --дата последнего изменения тарифа , стоимость с пакетом равным 0
+    case when th.MONTH_RATE >=0 then 'Y' end pack_02_2021 , case when th2.MONTH_RATE >=0 then 'Y' end pack_01_2022 ,
+    case when th3.MONTH_RATE >=0 then 'Y' end pack_06_2022 , case when th4.MONTH_RATE >=0 then 'Y' end pack_01_2023 ,
+    case when th5.MONTH_RATE >=0 then 'Y' end pack_06_2023 , case when th7.MONTH_RATE >=0 then 'Y' end pack_07_2023 ,
+    case when th8.MONTH_RATE >=0 then 'Y' end pack_01_2024 , case when th9.MONTH_RATE >=0 then 'Y' end pack_06_2024 ,
+    case when th10.MONTH_RATE >=0 then 'Y' end pack_07_2024 , case when th11.MONTH_RATE >=0 then 'Y' end pack_12_2024 ,
+    case when th12.MONTH_RATE >=0 then 'Y' end pack_03_2025 --,th6.month_rate --
+    ,case when th13.MONTH_RATE >=0 then 'Y' end pack_03_2026
+    ,(select th.MONTH_RATE from tarif_histories th
+        where th.rtpl_rtpl_id=t.RTPL_ID and th.srls_srls_id = 100001 and th.pack_pack_id = 64455  and sysdate between th.start_date and th.end_date ) RATE_W_PACK_02_2021 ,
+    th.MONTH_RATE RATE_W_PACK_02_2021 , th2.MONTH_RATE RATE_W_PACK_01_2022 , th3.MONTH_RATE RATE_W_PACK_06_2022 ,
+    th4.MONTH_RATE RATE_W_PACK_01_2023 , th5.MONTH_RATE RATE_W_PACK_06_2023 , th7.MONTH_RATE RATE_W_PACK_07_2023 ,
+    th8.MONTH_RATE RATE_W_PACK_01_2024 , th9.MONTH_RATE RATE_W_PACK_06_2024 , th10.MONTH_RATE RATE_W_PACK_07_2024 ,
+    th11.MONTH_RATE RATE_W_PACK_12_2024 , th12.MONTH_RATE RATE_W_PACK_03_2025
+    , th13.MONTH_RATE RATE_W_PACK_03_2026
+    ,dio.Packs
+from dna_indexing_tp_all t
+left JOIN dna_indexing_options dio ON dio.rtpl_rtpl_id= t.rtpl_id
+ LEFT join tarif_histories th0
+    on th0.rtpl_rtpl_id=t.RTPL_ID and th0.srls_srls_id IN (100001, 170001, 67212, 68252) and th0.pack_pack_id = 0 AND th0.start_date=t.strt_dt_max
+--gd_naumov_aa.tp_b2b t
+left join tarif_histories th
+    on th.rtpl_rtpl_id=t.RTPL_ID and th.srls_srls_id IN (100001, 170001, 67212, 68252) and th.pack_pack_id = 64455
+        and sysdate between th.start_date and th.end_date --Стоимость до индексации 02.2021
+left join tarif_histories th2
+    on th2.rtpl_rtpl_id=t.RTPL_ID and th2.srls_srls_id IN (100001, 170001, 67212, 68252) and th2.pack_pack_id = 65615
+        and sysdate between th2.start_date and th2.end_date --Стоимость до индексации 01.2022
+left join tarif_histories th3
+    on th3.rtpl_rtpl_id=t.RTPL_ID and th3.srls_srls_id IN (100001, 170001, 67212, 68252) and th3.pack_pack_id = 66015
+        and sysdate between th3.start_date and th3.end_date --Стоимость до индексации 06.2022
+left join tarif_histories th4
+    on th4.rtpl_rtpl_id=t.RTPL_ID and th4.srls_srls_id IN (100001, 170001, 67212, 68252) and th4.pack_pack_id = 66655
+        and sysdate between th4.start_date and th4.end_date --Стоимость до индексации 01.2023
+left join tarif_histories th5
+    on th5.rtpl_rtpl_id=t.RTPL_ID and th5.srls_srls_id IN (100001, 170001, 67212, 68252) and th5.pack_pack_id = 67195
+        and sysdate between th5.start_date and th5.end_date --Стоимость до индексации 06.2023 --
+left join tarif_histories th7
+    on th7.rtpl_rtpl_id=t.RTPL_ID and th7.srls_srls_id IN (100001, 170001, 67212, 68252) and th7.pack_pack_id = 67295
+        and sysdate between th7.start_date and th7.end_date --Стоимость до индексации 07.2023   
+left join tarif_histories th8
+    on th8.rtpl_rtpl_id=t.RTPL_ID and th8.srls_srls_id IN (100001, 170001, 67212, 68252) and th8.pack_pack_id = 67677
+        and sysdate between th8.start_date and th8.end_date --Стоимость до индексации 01.2024
+left join tarif_histories th9
+    on th9.rtpl_rtpl_id=t.RTPL_ID and th9.srls_srls_id IN (100001, 170001, 67212, 68252) and th9.pack_pack_id = 67937
+        and sysdate between th9.start_date and th9.end_date --Стоимость до индексации 06.2024
+left join tarif_histories th10
+    on th10.rtpl_rtpl_id=t.RTPL_ID and th10.srls_srls_id IN (100001, 170001, 67212, 68252) and th10.pack_pack_id = 68017
+        and sysdate between th10.start_date and th10.end_date --Стоимость до индексации 07.2024
+left join tarif_histories th11
+    on th11.rtpl_rtpl_id=t.RTPL_ID and th11.srls_srls_id IN (100001, 170001, 67212, 68252) and th11.pack_pack_id = 68357
+        and sysdate between th11.start_date and th11.end_date --Стоимость до индексации 12.2024
+left join tarif_histories th12
+    on th12.rtpl_rtpl_id=t.RTPL_ID and th12.srls_srls_id IN (100001, 170001, 67212, 68252) and th12.pack_pack_id = 68517
+        and sysdate between th12.start_date and th12.end_date --Стоимость до индексации 03.2025
+left join tarif_histories th13
+    on th13.rtpl_rtpl_id=t.RTPL_ID and th13.srls_srls_id IN (100001, 170001, 67212, 68252) and th13.pack_pack_id = 68957
+        and sysdate between th13.start_date and th13.end_date --Стоимость до индексации 03.2026
+     -- WHERE t.RTPL_ID IN (21753, 21769, 49229, 83936, 83900, 48610, 50509)
+
+Результат (первая часть столбцов)
+вторая часть столбцов
+
+  
+Примечания.
+
+Не делаю отдельной выборки по SRLS_ID=170001(Кабinet), т.к. на нём гораздо меньше пакетов-тарифных опций и они существуют для SRLS_ID=100001.
+Запрос для проверки существования иных пакетов тарифных опций для SRLS_ID =170001:
+WITH rtpl_ulk as
+--выбор ТП, по которым когда-либо была индексация
+(select DISTINCT (th.rtpl_rtpl_id)
+FROM tarif_histories th
+JOIN bis.rate_plans rp ON rp.rtpl_id=th.rtpl_rtpl_id AND name_2  like 'Каб%'
+AND rp.ctyp_ctyp_id IN (201,202,203) --ШПД
+AND rp.name_r LIKE '%ЮЛ%'
+WHERE th.pack_pack_id IN (64455, 65615, 66015, 66655, 67195, 67295, 67677, 67937, 68017, 68357, 68517, 68957)
+),
+rtpl_ul AS (select DISTINCT (th.rtpl_rtpl_id)
+FROM tarif_histories th
+JOIN bis.rate_plans rp ON rp.rtpl_id=th.rtpl_rtpl_id AND name_2  NOT like 'Каб%'
+AND rp.ctyp_ctyp_id IN (201,202,203) --ШПД
+AND rp.name_r LIKE '%ЮЛ%'
+WHERE th.pack_pack_id IN (64455, 65615, 66015, 66655, 67195, 67295, 67677, 67937, 68017, 68357, 68517, 68957)
+)
+SELECT DISTINCT th.PACK_PACK_ID FROM  tarif_histories th
+JOIN rtpl_ulk rtpl ON rtpl.rtpl_rtpl_id=th.RTPL_RTPL_ID
+WHERE th.SRLS_SRLS_ID =170001 AND th.PACK_PACK_ID >0 AND th.MONTH_RATE >0 and sysdate between th.start_date and th.end_date
+MINUS
+SELECT DISTINCT th.PACK_PACK_ID FROM  tarif_histories th
+JOIN rtpl_ul rtpl ON rtpl.rtpl_rtpl_id=th.RTPL_RTPL_ID
+WHERE th.SRLS_SRLS_ID =100001 AND th.PACK_PACK_ID >0 AND th.MONTH_RATE >0 and sysdate between th.start_date and th.end_date
+
+
+
+
+
+Тар. Планы для тестирования:
+SELECT * from dna_indexing_tp_all t WHERE t.RTPL_ID IN (21753, 21769, 49229,83936, 83900, 48610, 49331 )
+
+SELECT rp.NAME_R, th.* FROM bis.TARIF_HISTORIES th
+JOIN bis.rate_plans rp ON rp.RTPL_ID =th.RTPL_RTPL_ID
+WHERE th.RTPL_RTPL_ID =48610 AND th.PACK_PACK_ID =0 AND th.SRLS_SRLS_ID =100001 AND rp.END_DATE >sysdate AND th.END_DATE >sysdate
+
+SELECT * FROM  bis.rate_plans RP2
+where rp2.STND_STND_ID =150
+AND rp2.ctyp_ctyp_id IN (201,202,203) --ШПД
+--AND rp2.name_r LIKE '%ЮЛ%'
+AND rp2.rtpl_id IN (49229, 83936, 83900)
+
+
+SELECT rp.rtpl_id, rp.NAME_R ,
+        rp.active_start, rp.active_end, rp.brnc_brnc_id, br.name as Filial, rp.END_DATE,
+rp.ccat_ccat_id  --1 -Предоплатный, 2 - Кредитный
+FROM bis.rate_plans RP
+join bis.branches br on br.brnc_id=rp.brnc_brnc_id
+WHERE STND_STND_ID =150
+AND rp.ctyp_ctyp_id IN (201,202,203) --ШПД
+AND rp.name_r LIKE '%ЮЛ%'
+and sysdate BETWEEN rp.start_date AND rp.end_date --если было изменение наименования ТП для RTPL_ID
+AND rp.rtpl_id IN (49229, 83936, 83900) --end_date='2026-03-01 00:00:00'
+
+SELECT* FROM  bis.rate_plans RP2
+where rp2.STND_STND_ID =150
+--AND rp2.ctyp_ctyp_id IN (201,202,203) --ШПД
+AND rp2.name_r LIKE '%IPTV%ЮЛ%'
+--AND rp2.rtpl_id=49229
+                          
+
+
+Пример, тест:
+RTPL_ID=1501404 не имеет пакетов с индексацией.
+Последний раз тариф изменен 01.03.2026. Тариф=20604,09836
+
+
+    
+  SELECT * FROM dna_indexing_
+       
+
+  --Стоимость без пакета-отката по максимальной start_date, если несколько строк по ТП с pack_id=0     
+  
+
+  SELECT * FROM bis.TARIF_HISTORIES th WHERE th.RTPL_RTPL_ID =91085 AND th.PACK_PACK_ID =0 AND th.SRLS_SRLS_ID IN (100001, 170001)
+
+         Пакеты-тарифные опции выбираю строго входящие в длину 4000 символов, разрешенную Listagg.
+Если кому-то нужно их увидеть в полном объеме, то их можно получить из Tarif_histories , сгруппировав по тар. плану в любой момент эле --Выбор пакетов-тарифных опций по ТП ШПД списком через запятуюментарным запросом.
+with
+Pack_option AS (
+Получаю списком через разделитель ";" по запросу, специально для истории сюда размещаю.
+DROP TABLE dna_indexing_opions;
+ CREATE TABLE dna_indexing_opions as
+
+
+
+
+Уточненный шаблон									
+									
+RTPL ID	Наименование ТП	Дата начата действия ТП	Дата окончания действия ТП	Тип ТП	Филиал	Стоимость	Пакеты	Дата ввода пакета Стоимость до индексации
+Код тарифного плана	Наименование тарифного плана	Дата ввода ТП	Дата, когда ТП переведен в архив/закрыт для подключения	Кредитный/Предоплатный	Наименование филиала, в котором применим указанный ТП	Базовая стоимость тарифного плана по прейскуранту без учета скидок и надбавок	Перечень пакетов, которые заведены на тарифный план. Перечисление списком.	Маркер  «Y», если по ТП существует тариф с пакетом «Стоимость до индексации» на дату, указанную  в заголовке	Стоимость, которая фиксировалась пакетом «Стоимость до индексации»
+							Пакеты-тарифные опции + пакеты типа «Стоимость до индексации»	Динамически изменяемая часть отчета. Количество столбцов зависит от общего количества  пакетов «Стоимость до индексации» на всех ТП
+									
+							Этот столбец в конце отчета		
+									
+
+Нумерация и основная услуга для диапазона, которая используется для выбора тарифа :
+  SELECT* FROM EKHD_INTEGR.RTK_MAIN_SRLS_AND_NUMBER_RANGES rmsanr
+
+Есть ТП, закрытые на подключение. Но на них есть абоненты и их индексируют.
+
+SELECT * FROM dna_indexing_tp_all a WHERE a.rtpl_id IN (50509, 96636, 38101, 44682, 56092, 47900, 56090, 28848, 50347, 54052, 54101,1505401, 55290, 1504756)
+
+       DROP TABLE dna_indexing_opions;
+         CREATE TABLE dna_indexing_opions as
+  --Выбор пакетов-тарифных опций по ТП ШПД списком через запятую
+with
+Pack_option AS (
+select * from (
+select
+a.*,
+LENGTH(a.name_r)+1 len,
+sum(LENGTH(a.name_r)+1) OVER (PARTITION BY a.RTPL_RTPL_ID order by a.PACK_PACK_ID rows unbounded preceding) len_all
+from (
+SELECT DISTINCT th.PACK_PACK_ID,
+--CASE WHEN pp.name_r LIKE '%в пользование полосы пропускания%' THEN substr(pp.NAME_R,20,40) ELSE pp.name_r END AS name_r ,
+pp.name_r, -- навание пакета
+th.RTPL_RTPL_ID
+--count(DISTINCT(th.PACK_PACK_ID)) OVER (PARTITION BY th.rtpl_rtpl_id) cnt_pack
+FROM bis.TARIF_HISTORIES th
+JOIN bis.packs pp ON pp.PACK_ID =th.PACK_PACK_ID
+WHERE 1=1 --AND th.RTPL_RTPL_ID IN (49229, 54302, 54219)
+--54302
+AND th.srls_srls_id IN (100001, 170001) AND th.MONTH_RATE >0
+) a
+) b
+where b.len_all<4000
+)
+SELECT po.rtpl_rtpl_id, listagg(po.name_r,';') WITHIN GROUP (ORDER BY po.name_r) Packs
+from Pack_option po
+GROUP BY po.rtpl_rtpl_id
+
