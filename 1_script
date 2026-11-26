@@ -1,0 +1,331 @@
+# ==================================================
+# ПРОГРАММА ГРУППИРОВКИ ЗАКАЗОВ ВИДЕОНАБЛЮДЕНИЯ
+# Версия для IDLE (стандартный Python)
+# Полная группировка: ресурс -> услуга -> цена -> Т-КЛАСС
+# Если не найдено - выводится "НЕ НАЙДЕНО"
+# ==================================================
+
+# 💡 Если openpyxl не установлен, раскомментируйте строку ниже:
+# import subprocess; subprocess.check_call(['pip', 'install', 'openpyxl'])
+
+import pandas as pd
+import os
+import tkinter as tk
+from tkinter import filedialog, messagebox
+
+
+# --- ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ: выбрать файл ---
+def select_excel_file():
+    """Открыть диалог выбора Excel-файла."""
+    root = tk.Tk()
+    root.withdraw()  # скрыть главное окно
+    root.attributes('-topmost', True)  # поднять поверх
+    filepath = filedialog.askopenfilename(
+        title="Выберите файл Excel с заказами",
+        filetypes=[("Excel files", "*.xlsx *.xls"), ("All files", "*.*")]
+    )
+    root.destroy()
+    return filepath
+
+
+# ============================================================
+# НАЧАЛО ПРОГРАММЫ
+# ============================================================
+
+print("=" * 60)
+print("ПРОГРАММА ГРУППИРОВКИ ЗАКАЗОВ ВИДЕОНАБЛЮДЕНИЯ")
+print("Версия: полная группировка с ценами и Т-КЛАССАМИ")
+print("(адаптировано для IDLE / обычного Python)")
+print("=" * 60)
+
+# --- ШАГ 1: ЗАГРУЗКА ФАЙЛА ---
+print("\n📁 Шаг 1: Выберите файл Excel")
+print("-" * 40)
+
+filename = select_excel_file()
+
+if not filename:
+    print("\n❌ Файл не выбран. Программа завершена.")
+    raise SystemExit(0)
+
+print(f"\n✅ Файл загружен: {filename}")
+print(f"   Папка: {os.path.dirname(os.path.abspath(filename)) or 'текущая папка'}")
+
+# --- ШАГ 2: ЧТЕНИЕ ДАННЫХ ---
+print("\n📊 Шаг 2: Читаем данные из файла...")
+
+try:
+    # Читаем Лист1 (заказы)
+    df_orders = pd.read_excel(filename, sheet_name='Лист1')
+
+    # Читаем Лист2 (справочник ресурс -> услуга + цены по тарифам)
+    df_prices = pd.read_excel(filename, sheet_name='Лист2')
+
+    # Читаем Лист3 (справочник услуга+ресурс -> идентификатор и Т-КЛАСС)
+    df_tclass = pd.read_excel(
+        filename,
+        sheet_name='Лист3',
+        dtype=str,
+        keep_default_na=False
+    )
+
+    print(f"\n✅ Лист1 (заказы): {df_orders.shape[0]} строк, {df_orders.shape[1]} колонок")
+    print(f"✅ Лист2 (цены): {df_prices.shape[0]} строк, {df_prices.shape[1]} колонок")
+    print(f"✅ Лист3 (Т-КЛАССЫ): {df_tclass.shape[0]} строк, {df_tclass.shape[1]} колонок")
+
+except Exception as e:
+    print(f"❌ Ошибка при чтении файла: {e}")
+    raise
+
+# --- ШАГ 3: ОБРАБОТКА ЛИСТА 1 (ЗАКАЗЫ) ---
+print("\n🔄 Шаг 3: Обрабатываем Лист1 (заказы)...")
+
+# Служебные колонки
+id_columns = ['Номер', 'ИЛС', 'ТП']
+
+# Проверяем наличие колонок
+missing_cols = [col for col in id_columns if col not in df_orders.columns]
+if missing_cols:
+    print(f"❌ В Лист1 нет колонок: {missing_cols}")
+    raise ValueError("Отсутствуют необходимые колонки")
+
+# Все остальные колонки - это ресурсы
+resource_columns = [col for col in df_orders.columns if col not in id_columns]
+
+print(f"Найдено ресурсов в Лист1: {len(resource_columns)}")
+
+# Превращаем широкую таблицу в длинную
+df_orders_melted = df_orders.melt(
+    id_vars=id_columns,
+    value_vars=resource_columns,
+    var_name='Наименование ресурса',
+    value_name='Количество'
+)
+
+# Оставляем только подключенные ресурсы (количество > 0)
+df_orders_filtered = df_orders_melted[
+    (df_orders_melted['Количество'] != 0) &
+    (df_orders_melted['Количество'].notna())
+].copy()
+
+print(f"Найдено активных подключений ресурсов: {len(df_orders_filtered)}")
+
+# --- ШАГ 4: СОЗДАЕМ СПРАВОЧНИК РЕСУРС -> УСЛУГА (из Лист2) ---
+print("\n💰 Шаг 4: Создаем справочник ресурс -> услуга...")
+
+resource_service_dict = {}
+for idx, row in df_prices.iterrows():
+    resource = str(row['Наименование ресурса']).strip()
+    service = str(row['Наименование услуги']).strip()
+    if resource and service:
+        resource_service_dict[resource] = service
+
+print(f"Создано {len(resource_service_dict)} записей (ресурс -> услуга)")
+
+# --- ШАГ 5: СОЗДАЕМ СПРАВОЧНИК ЦЕН (ресурс + тариф -> цена) ---
+print("\n💰 Шаг 5: Создаем справочник цен...")
+
+price_dict = {}
+tariff_columns = [col for col in df_prices.columns
+                  if col not in ['Наименование ресурса', 'Наименование услуги']]
+
+for idx, row in df_prices.iterrows():
+    resource = str(row['Наименование ресурса']).strip()
+    for tariff in tariff_columns:
+        price = row[tariff]
+        if pd.notna(price):
+            # Сохраняем цену даже если 0
+            price_dict[(resource, str(tariff).strip())] = price
+
+print(f"Создано {len(price_dict)} записей (ресурс+тариф -> цена)")
+
+# --- ШАГ 6: СОЗДАЕМ СПРАВОЧНИК Т-КЛАССОВ И ИДЕНТИФИКАТОРОВ (из Лист3) ---
+print("\n🏷️ Шаг 6: Создаем справочник Т-КЛАССОВ и идентификаторов...")
+
+# Структура Лист3:
+# Колонка 1: Наименование услуги
+# Колонка 2: Наименование ресурса
+# Колонка 3: Идентификатор ресурса
+# Колонки 4+: Тарифы (значения - Т-КЛАССЫ)
+
+service_col = df_tclass.columns[0]
+resource_col = df_tclass.columns[1]
+id_col = df_tclass.columns[2]
+tariff_cols = df_tclass.columns[3:]
+
+print(f"  Услуга: '{service_col}'")
+print(f"  Ресурс: '{resource_col}'")
+print(f"  Идентификатор: '{id_col}'")
+print(f"  Тарифов: {len(tariff_cols)}")
+
+# Создаем словари для быстрого поиска
+tclass_dict = {}  # (услуга, ресурс, тариф) -> Т-КЛАСС
+id_dict = {}      # (услуга, ресурс) -> идентификатор
+
+for idx, row in df_tclass.iterrows():
+    service = str(row[service_col]).strip()
+    resource = str(row[resource_col]).strip()
+    resource_id = str(row[id_col]).strip()
+
+    # Сохраняем идентификатор
+    if service and resource and resource_id and resource_id not in ['nan', '']:
+        id_dict[(service, resource)] = resource_id
+
+    # Сохраняем Т-КЛАССЫ для каждого тарифа
+    for tariff in tariff_cols:
+        tclass_value = str(row[tariff]).strip()
+        if tclass_value and tclass_value not in ['nan', '']:
+            tclass_dict[(service, resource, str(tariff).strip())] = tclass_value
+
+print(f"Создано {len(id_dict)} записей (услуга+ресурс -> идентификатор)")
+print(f"Создано {len(tclass_dict)} записей (услуга+ресурс+тариф -> Т-КЛАСС)")
+
+# --- ШАГ 7: ДОБАВЛЯЕМ ВСЕ ДАННЫЕ К ЗАКАЗАМ ---
+print("\n📋 Шаг 7: Добавляем данные к заказам...")
+
+# Добавляем наименование услуги
+df_orders_filtered['Наименование услуги'] = (
+    df_orders_filtered['Наименование ресурса'].map(resource_service_dict)
+)
+df_orders_filtered['Наименование услуги'] = (
+    df_orders_filtered['Наименование услуги'].fillna('НЕ НАЙДЕНО')
+)
+
+# Добавляем цену
+def get_price(row):
+    resource = row['Наименование ресурса']
+    tariff = str(row['ТП']).strip()
+    return price_dict.get((resource, tariff), 0)
+
+df_orders_filtered['Стоимость'] = df_orders_filtered.apply(get_price, axis=1)
+
+# Добавляем идентификатор ресурса
+def get_resource_id(row):
+    service = row['Наименование услуги']
+    resource = row['Наименование ресурса']
+    if service == 'НЕ НАЙДЕНО':
+        return 'НЕ НАЙДЕНО'
+    return id_dict.get((service, resource), 'НЕ НАЙДЕНО')
+
+df_orders_filtered['Идентификатор ресурса'] = (
+    df_orders_filtered.apply(get_resource_id, axis=1)
+)
+
+# Добавляем Т-КЛАСС
+def get_tclass(row):
+    service = row['Наименование услуги']
+    resource = row['Наименование ресурса']
+    tariff = str(row['ТП']).strip()
+    if service == 'НЕ НАЙДЕНО':
+        return ''
+    return tclass_dict.get((service, resource, tariff), '')
+
+df_orders_filtered['Т_КЛАСС'] = df_orders_filtered.apply(get_tclass, axis=1)
+
+# --- ШАГ 8: ФОРМИРУЕМ ФИНАЛЬНУЮ ТАБЛИЦУ ---
+print("\n📊 Шаг 8: Формируем финальную таблицу...")
+
+df_final = df_orders_filtered[[
+    'Номер',
+    'ИЛС',
+    'ТП',
+    'Наименование услуги',
+    'Наименование ресурса',
+    'Идентификатор ресурса',
+    'Т_КЛАСС',
+    'Количество',
+    'Стоимость'
+]].copy()
+
+# Вычисляем общую стоимость
+df_final['Общая стоимость'] = df_final['Количество'] * df_final['Стоимость']
+
+# --- ШАГ 9: ПРОВЕРКА КОНКРЕТНОГО РЕСУРСА ---
+print("\n" + "=" * 60)
+print("ПРОВЕРКА РЕСУРСА 'nop_full_14_1536'")
+print("=" * 60)
+
+test_resource = 'nop_full_14_1536'
+test_rows = df_final[df_final['Наименование ресурса'] == test_resource]
+
+if len(test_rows) > 0:
+    print(f"\nНайдено {len(test_rows)} записей для ресурса '{test_resource}':")
+    print(test_rows[[
+        'Номер', 'ТП', 'Наименование услуги',
+        'Идентификатор ресурса', 'Т_КЛАСС', 'Количество', 'Стоимость'
+    ]].to_string(index=False))
+else:
+    print(f"\n❌ Ресурс '{test_resource}' не найден в заказах")
+    # Проверяем, есть ли вообще этот ресурс в Лист1
+    if test_resource in df_orders.columns:
+        values = df_orders[test_resource]
+        non_zero = values[values > 0]
+        if len(non_zero) > 0:
+            print(f"Ресурс есть в Лист1, активные заказы: {len(non_zero)}")
+            for idx, val in non_zero.head(5).items():
+                print(f"  Заказ {df_orders.loc[idx, 'Номер']}: {val}")
+        else:
+            print(f"Ресурс есть в Лист1, но все значения = 0")
+    else:
+        print(f"Ресурс '{test_resource}' отсутствует в колонках Лист1")
+
+# --- ШАГ 10: СОРТИРОВКА ---
+print("\n📊 Шаг 9: Сортируем по номеру заказа...")
+
+try:
+    df_final['Номер_числовой'] = pd.to_numeric(df_final['Номер'], errors='coerce')
+    df_final = df_final.sort_values(
+        by=['Номер_числовой', 'Номер'],
+        ascending=[True, True],
+        na_position='last'
+    ).drop('Номер_числовой', axis=1)
+    print("✅ Сортировка выполнена (числа + текст)")
+except Exception:
+    df_final = df_final.sort_values(by='Номер')
+    print("✅ Сортировка выполнена (как текст)")
+
+df_final = df_final.reset_index(drop=True)
+
+# --- ШАГ 11: СОХРАНЕНИЕ ---
+print("\n💾 Шаг 10: Сохраняем результат...")
+
+# Формируем имя файла в той же папке, где лежит исходник
+base_dir = os.path.dirname(os.path.abspath(filename))
+output_filename = 'результат_обработки.xlsx'
+output_path = os.path.join(base_dir, output_filename)
+
+with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
+    df_final.to_excel(writer, sheet_name='Детализация', index=False)
+
+    # Отдельный лист с ресурсами, у которых не найдена услуга
+    missing_service = df_final[df_final['Наименование услуги'] == 'НЕ НАЙДЕНО']
+    if len(missing_service) > 0:
+        missing_service.to_excel(
+            writer, sheet_name='Ресурсы_без_услуги', index=False
+        )
+        print(f"⚠️  Найдено ресурсов без услуги: {len(missing_service)}")
+
+    # Отдельный лист с ресурсами, у которых не найден идентификатор
+    missing_id = df_final[df_final['Идентификатор ресурса'] == 'НЕ НАЙДЕНО']
+    if len(missing_id) > 0:
+        missing_id.to_excel(writer, sheet_name='Ресурсы_без_ID', index=False)
+        print(f"⚠️  Найдено ресурсов без ID: {len(missing_id)}")
+
+print(f"✅ Файл сохранен: {output_path}")
+
+# --- ШАГ 12: СТАТИСТИКА ---
+print("\n" + "=" * 60)
+print("СТАТИСТИКА ОБРАБОТКИ")
+print("=" * 60)
+
+print(f"Всего строк: {len(df_final)}")
+print(f"Всего заказов: {df_final['Номер'].nunique()}")
+print(f"Общая сумма: {df_final['Общая стоимость'].sum():,.2f} ₽")
+print()
+print(f"Найдено услуг: {(df_final['Наименование услуги'] != 'НЕ НАЙДЕНО').sum()} / {len(df_final)}")
+print(f"Найдено ID: {(df_final['Идентификатор ресурса'] != 'НЕ НАЙДЕНО').sum()} / {len(df_final)}")
+print(f"Найдено Т-КЛАССОВ: {(df_final['Т_КЛАСС'] != '').sum()} / {len(df_final)}")
+
+print("=" * 60)
+print("\n🎉 Программа успешно завершена!")
+print(f"\n📂 Результат: {output_path}")
